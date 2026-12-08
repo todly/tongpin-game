@@ -1,11 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { io as connect, type Socket } from 'socket.io-client';
 import { createApp } from '../src/index.js';
 type Client = Socket; let clients: Client[]=[]; let closeServer:(()=>Promise<void>)|undefined; let url=''; let game:any;
 const emitAck=<T>(s:Client,e:string,p?:unknown)=>new Promise<any>(resolve=>p===undefined?s.emit(e,resolve):s.emit(e,p,resolve));
 const state=(s:Client,p:(v:any)=>boolean)=>new Promise<any>(resolve=>{const h=(v:any)=>{if(p(v)){s.off('room:state',h);resolve(v)}};s.on('room:state',h)});
 beforeEach(async()=>{process.env.NODE_ENV='test';const app=createApp();game=app.game;await new Promise<void>(r=>app.httpServer.listen(0,r));const a=app.httpServer.address();url=`http://127.0.0.1:${typeof a==='object'&&a?a.port:0}`;closeServer=async()=>{await app.io.close();await new Promise<void>(r=>app.httpServer.close(()=>r()))}});
-afterEach(async()=>{clients.forEach(c=>c.close());clients=[];await closeServer?.()});
+afterEach(async()=>{vi.restoreAllMocks();clients.forEach(c=>c.close());clients=[];await closeServer?.()});
 const client=async()=>{const s=connect(url,{transports:['websocket'],forceNew:true});clients.push(s);await new Promise<void>(r=>s.on('connect',()=>r()));return s};
 async function room(names=['Ada','Bo'],settings:{preventRepeatWords?:boolean;maxRounds?:number}={}){const sockets=await Promise.all(names.map(()=>client()));const created=await emitAck(sockets[0]!,'room:create',{colorId:0 as const,returnedToLobby:false,nickname:names[0]});const sessions=[created.data];for(let i=1;i<sockets.length;i++)sessions.push((await emitAck(sockets[i]!,'room:join',{code:created.data.roomCode,colorId:0 as const,returnedToLobby:false,nickname:names[i]})).data);await emitAck(sockets[0]!,'lobby:settings',{timerSeconds:10,maxRounds:3,...settings});for(let i=0;i<sockets.length-1;i++)await emitAck(sockets[i]!,'lobby:ready',true);const waiting=state(sockets[0]!,v=>v.phase==='writing');await emitAck(sockets.at(-1)!,'lobby:ready',true);return{sockets,sessions,writing:await waiting}}
 async function revealDifferent(r:Awaited<ReturnType<typeof room>>,words:string[]){const wait=state(r.sockets[0]!,v=>v.phase==='reveal');for(let i=0;i<words.length;i++)await emitAck(r.sockets[i]!,'game:submit',{word:words[i],roundId:r.writing.roundId});return wait}
@@ -14,8 +14,11 @@ describe('游戏服务端',()=>{
   const r=await room();const a=r.sockets[0]!;const ref={roundId:r.writing.roundId};
   const tooLong=await emitAck(a,'game:submit',{...ref,word:'一'.repeat(13)});expect(tooLong.ok).toBe(false);expect(tooLong.error).toBe('每轮词语最多 12 个字。');
   await emitAck(a,'group:chat',{...ref,text:'保留思考'});
+  const now=Date.now(),clock=vi.spyOn(Date,'now').mockReturnValue(now);
   expect((await emitAck(a,'game:submit',{...ref,word:'一'.repeat(12)})).ok).toBe(true);
+  expect((await emitAck(a,'game:withdraw',ref)).ok).toBe(false);
   expect((await emitAck(a,'game:withdraw',{roundId:'stale'})).ok).toBe(false);
+  clock.mockReturnValue(now+500);
   const withdrawn=state(a,v=>v.submittedPlayerIds.length===0);
   expect((await emitAck(a,'game:withdraw',ref)).ok).toBe(true);
   const w=await withdrawn;expect(w.currentFeed.map((x:any)=>x.kind)).toEqual(['chat']);
@@ -23,6 +26,29 @@ describe('游戏服务端',()=>{
   await emitAck(a,'game:submit',{...ref,word:'星空'});
   await emitAck(r.sockets[1]!,'game:submit',{...ref,word:'星空'});
   expect((await emitAck(a,'game:withdraw',ref)).ok).toBe(false);
+ });
+ it.each([
+  {remaining:3000,replacement:false,word:'旧词',timedOut:false},
+  {remaining:3001,replacement:false,word:'',timedOut:true},
+  {remaining:3000,replacement:true,word:'新词',timedOut:false},
+ ])('撤销时距截止 $remaining 毫秒，重新锁定=$replacement',async({remaining,replacement,word,timedOut})=>{
+  const r=await room(),a=r.sockets[0]!,ref={roundId:r.writing.roundId};
+  const internal=game.rooms.get(r.sessions[0].roomCode);
+  const deadline=internal.deadline,withdrawnAt=deadline-remaining;
+  const clock=vi.spyOn(Date,'now').mockReturnValue(withdrawnAt-500);
+  expect((await emitAck(a,'game:submit',{...ref,word:'旧词'})).ok).toBe(true);
+  clock.mockReturnValue(withdrawnAt);
+  const withdrawn=state(a,v=>v.submittedPlayerIds.length===0);
+  expect((await emitAck(a,'game:withdraw',ref)).ok).toBe(true);
+  expect((await withdrawn).lockedWord).toBeUndefined();
+  if(replacement)expect((await emitAck(a,'game:submit',{...ref,word:'新词'})).ok).toBe(true);
+  const revealed=state(a,v=>v.phase==='reveal');
+  clock.mockReturnValue(deadline+100);
+  game.timeout(internal,ref.roundId);
+  const result=await revealed;
+  expect(result.visibleSubmissions.find((v:any)=>v.playerId===r.sessions[0].playerId)).toMatchObject({word,timedOut});
+  expect(result.history[0].submissions).toEqual(result.visibleSubmissions);
+  clearTimeout(internal.timer);
  });
  it('小组已锁定不允许单人撤销，候选词也限制12字',async()=>{
   const r=await room(['甲','乙','丙']);await revealDifferent(r,['星','星','海']);

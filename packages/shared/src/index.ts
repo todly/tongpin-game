@@ -7,6 +7,7 @@ export type { ClockDiagnostic, EpochValue, SafeMonotonicOptions } from './time.j
 export { DEFAULT_SENSITIVE_WORDS, normalizeForSensitiveCheck, createSensitiveWordChecker, sensitiveChecker, checkSensitive, MSG_SEC_CHECK_SCENE, MSG_SEC_CHECK_VERSION, MSG_SEC_CHECK_LABELS, mapMsgSecCheckResult } from './sensitive.js';
 export type { SensitiveCheckResult, SensitiveWordOptions, MsgSecCheckScene, MsgSecCheckPayload } from './sensitive.js';
 export const MIN_PLAYERS=2, MAX_PLAYERS=6, DEFAULT_TIMER=60, DEFAULT_MAX_ROUNDS=10, MIN_TIMER=10, MAX_TIMER=180, MIN_ROUNDS=1, MAX_ROUNDS=30;
+export const WITHDRAW_COOLDOWN_MS = 500;
 export type RoomPhase='lobby'|'writing'|'reveal'|'ended';
 export interface Settings{timerSeconds:number;maxRounds:number;preventRepeatWords?:boolean}
 export type ColorId=0|1|2|3|4|5;

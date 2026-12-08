@@ -15,6 +15,29 @@ describe('原生传输与生命周期',()=>{
  it('迟到的云连接被关闭',async()=>{let finish:any;const t=task();const transport=new Transport({...config,mode:'cloud',env:'测试环境',service:'测试服务'},{cloud:{init:vi.fn(),connectContainer:()=>new Promise(r=>finish=r)}});const promise=transport.connect();transport.close();finish({socketTask:t});await expect(promise).rejects.toThrow('取消');expect(t.close).toHaveBeenCalled();});
  it('缺云配置给出中文错误',async()=>{await expect(new Transport({...config,mode:'cloud'},{}).connect()).rejects.toThrow('真实微信云环境');});
  it('隐藏保留令牌取消重试，显示等待新定向状态及ACK',async()=>{vi.useFakeTimers();const transport:any={connect:vi.fn(async()=>{}),close:vi.fn(),request:vi.fn(async()=>session)};const saved=storage(session);const game=new GameStore(transport,saved);game.show();await vi.waitFor(()=>expect(transport.request).toHaveBeenCalled());expect(game.available).toBe(false);transport.onState(room());expect(game.available).toBe(true);game.hide();transport.onClose();await vi.advanceTimersByTimeAsync(5000);expect(transport.connect).toHaveBeenCalledTimes(1);expect(saved.removeStorageSync).not.toHaveBeenCalled();game.show();await vi.waitFor(()=>expect(transport.request).toHaveBeenCalledTimes(2));await Promise.resolve();expect(game.available).toBe(false);transport.onState({...room(),view:'lobby'});expect(game.available).toBe(true);game.hide();});
+ it('收到写词状态与成功 ACK 后再等待 500 毫秒才允许撤销',async()=>{
+  vi.useFakeTimers();
+  const t:any={connect:async()=>{},close:vi.fn(),request:vi.fn(async()=>session)};
+  const game=new GameStore(t,storage(session));
+  game.show();
+  await vi.waitFor(()=>expect(t.request).toHaveBeenCalled());
+  t.onState(room());
+  let confirm!: (value:null)=>void;
+  t.request.mockImplementationOnce(()=>new Promise(resolve=>{confirm=resolve;}));
+  const submit=game.act('game:submit',{roundId:'r',word:'苹果'});
+  t.onState({...room(),submittedPlayerIds:['p'],lockedWord:'苹果'});
+  expect(game.canWithdraw).toBe(false);
+  await expect(game.act('game:withdraw',{roundId:'r'})).rejects.toThrow();
+  confirm(null);
+  await submit;
+  await vi.advanceTimersByTimeAsync(499);
+  expect(game.canWithdraw).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(game.canWithdraw).toBe(true);
+  await game.act('game:withdraw',{roundId:'r'});
+  expect(t.request).toHaveBeenLastCalledWith('game:withdraw',{roundId:'r'});
+  game.hide();
+ });
  it('隐藏后旧连接成功不能打开操作闸门',async()=>{let finish:any;const transport:any={connect:()=>new Promise(r=>finish=r),close:vi.fn(),request:vi.fn()};const game=new GameStore(transport,storage(session));game.show();game.hide();finish();await Promise.resolve();expect(game.available).toBe(false);expect(transport.request).not.toHaveBeenCalled();});
 });
 describe('输入及分页',()=>{

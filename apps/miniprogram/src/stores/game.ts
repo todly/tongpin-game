@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
-import type { RoomState, SessionPayload } from '@word-sync/shared';
+import { WITHDRAW_COOLDOWN_MS, type RoomState, type SessionPayload } from '@word-sync/shared';
 import { Transport } from '../platform/transport';
 export const useGameStore = defineStore('game', () => {
   const room = ref<RoomState>(), session = ref<SessionPayload>(), connected = ref(false), restored = ref(false), error = ref('');
@@ -10,6 +10,11 @@ export const useGameStore = defineStore('game', () => {
   const available = computed(() => connected.value && restored.value);
   const me = computed(() => room.value?.players.find(p => p.id === session.value?.playerId));
   const myGroup = computed(() => room.value?.currentGroups.find(g => g.members.includes(session.value?.playerId || '')));
+  const wordPending = ref(false), withdrawCooldownRound = ref<string>();
+  let withdrawTimer: ReturnType<typeof setTimeout>;
+  const canWithdraw = computed(() => available.value && !wordPending.value && room.value?.view === 'writing'
+    && !myGroup.value && !!me.value && room.value.submittedPlayerIds.includes(me.value.id)
+    && withdrawCooldownRound.value !== room.value.roundId);
   const isOwner = computed(() => room.value?.ownerId === me.value?.id);
   const canLeave = computed(() => !!room.value);
   transport.onState = state => { room.value = state; if (session.value && state.players.some((p: any) => p.id === session.value!.playerId)) restored.value = true; };
@@ -34,13 +39,24 @@ export const useGameStore = defineStore('game', () => {
   }
   async function act(event: string, data: unknown = null) {
     if (!available.value) throw new Error('身份恢复中，请稍候。');
+    const wordAction = event === 'game:submit' || event === 'game:withdraw' || event === 'group:propose';
+    if (wordAction && wordPending.value) return;
+    if (event === 'game:withdraw' && !canWithdraw.value) return;
+    const roundId = room.value?.roundId;
+    if (wordAction) wordPending.value = true;
     error.value = '';
     try {
       const value = await transport.request<SessionPayload | null>(event, data);
+      if (event === 'game:submit' && roundId) {
+        withdrawCooldownRound.value = roundId;
+        clearTimeout(withdrawTimer);
+        withdrawTimer = setTimeout(() => { withdrawCooldownRound.value = undefined; }, WITHDRAW_COOLDOWN_MS);
+      }
       if (event === 'room:create' || event === 'room:join') save(value!);
       if (event === 'room:leave') { session.value = undefined; room.value = undefined; uni.removeStorageSync('word-sync-session'); }
       return value;
     } catch (e) { error.value = (e as Error).message; throw e; }
+    finally { if (wordAction) wordPending.value = false; }
   }
   /** 房主移出其他玩家；服务端负责权限校验。 */
   function kick(playerId: string) { return act('room:kick', { playerId }); }
@@ -52,5 +68,5 @@ export const useGameStore = defineStore('game', () => {
     if (background) { background = false; transport.close(); connected.value = false; restored.value = false; }
     void connect();
   }
-  return { room, session, connected, available, error, me, myGroup, isOwner, canLeave, connect, hide, show, act, kick, round, check };
+  return { room, session, connected, available, wordPending, canWithdraw, error, me, myGroup, isOwner, canLeave, connect, hide, show, act, kick, round, check };
 });

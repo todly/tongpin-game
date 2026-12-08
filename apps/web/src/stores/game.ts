@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import { io, type Socket } from 'socket.io-client';
-import type { Ack, ClientToServerEvents, RoomState, ServerToClientEvents, SessionPayload, Settings } from '@word-sync/shared';
+import { WITHDRAW_COOLDOWN_MS, type Ack, type ClientToServerEvents, type RoomState, type ServerToClientEvents, type SessionPayload, type Settings } from '@word-sync/shared';
 
 import { saveNickname } from '../utils/nickname';
 
@@ -18,6 +18,11 @@ export const useGameStore = defineStore('game', () => {
   const available = computed(() => connected.value && !connecting.value && (!session.value || !!room.value));
   const me = computed(() => room.value?.players.find((player) => player.id === session.value?.playerId));
   const myGroup = computed(() => room.value?.currentGroups.find((group) => group.members.includes(session.value?.playerId ?? '')));
+  const withdrawCooldownRound = ref<string>();
+  let withdrawTimer: ReturnType<typeof setTimeout>;
+  const canWithdraw = computed(() => available.value && room.value?.view === 'writing'
+    && !myGroup.value && !!me.value && room.value.submittedPlayerIds.includes(me.value.id)
+    && withdrawCooldownRound.value !== room.value.roundId);
   const cancellations = new Set<() => void>();
   function persist() { try { if (session.value) localStorage.setItem(STORAGE, JSON.stringify(session.value)); else localStorage.removeItem(STORAGE); } catch { /* 存储不可用时，当前页面仍可继续使用。 */ } }
   try {
@@ -82,16 +87,25 @@ export const useGameStore = defineStore('game', () => {
   async function leave() { if (!canLeave.value) return blocked('游戏进行中不能离开房间。'); await emit('room:leave'); clear(); }
   /** 房主移出其他玩家；服务端负责权限校验。 */
   function kick(playerId: string) { return isOwner.value && playerId !== session.value?.playerId ? emit('room:kick', { playerId }) : blocked('只有房主可以移出其他玩家。'); }
+  async function submit(word: string) {
+    if (myGroup.value) return blocked('小组成员只能提议、同意或否决候选词。');
+    if (connecting.value) return blocked('请等待当前操作确认。');
+    const roundId = room.value?.roundId;
+    await emit('game:submit', { word, roundId });
+    withdrawCooldownRound.value = roundId;
+    clearTimeout(withdrawTimer);
+    withdrawTimer = setTimeout(() => { withdrawCooldownRound.value = undefined; }, WITHDRAW_COOLDOWN_MS);
+  }
   socket.connect();
   return {
-    room, session, error, connected, connecting, available, restoring, isOwner, canLeave, me, myGroup, kick,
+    room, session, error, connected, connecting, available, canWithdraw, restoring, isOwner, canLeave, me, myGroup, kick,
     create: (nickname?: string) => enter('room:create', { nickname }),
     join: (code: string, nickname?: string) => enter('room:join', { code: code.trim().toUpperCase(), nickname }),
     rename: async (nickname: string) => { await emit('lobby:rename', nickname); saveNickname(nickname); },
     ready: (ready: boolean) => emit('lobby:ready', ready),
     settings: (settings: Partial<Settings>) => isOwner.value && room.value?.view === 'lobby' ? emit('lobby:settings', settings) : blocked('只有房主可以在大厅修改设置。'),
-    withdraw: () => emit('game:withdraw', { roundId: room.value?.roundId }),
-    submit: (word: string) => myGroup.value ? blocked('小组成员只能提议、同意或否决候选词。') : emit('game:submit', { word, roundId: room.value?.roundId }),
+    withdraw: () => canWithdraw.value ? emit('game:withdraw', { roundId: room.value?.roundId }) : blocked('锁定确认后稍等片刻即可撤销。'),
+    submit,
     propose: (word: string) => emit('group:propose', { word, roundId: room.value?.roundId, proposalVersion: room.value?.proposalVersion }),
     confirm: (proposalId: string) => emit('group:confirm', { proposalId, roundId: room.value?.roundId, proposalVersion: room.value?.proposalVersion }),
     reject: (proposalId: string) => emit('group:reject', { proposalId, roundId: room.value?.roundId, proposalVersion: room.value?.proposalVersion }),
